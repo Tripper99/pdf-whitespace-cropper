@@ -1,5 +1,5 @@
 """
-PDF White Border Cropper – Tkinter GUI v0.4.0
+PDF White Border Cropper – Tkinter GUI v0.4.1
 """
 
 from __future__ import annotations
@@ -98,14 +98,12 @@ class App:
         self.threshold_label = ttk.Label(row, text=str(WHITESPACE_THRESHOLD), width=4)
         self.threshold_label.pack(side="left")
 
-        # ── Middle area: file list + preview ────────────────────────
-        middle = ttk.Frame(self.root)
+        # ── Middle area: file list + preview (resizable pane) ───────
+        middle = ttk.PanedWindow(self.root, orient="horizontal")
         middle.pack(fill="both", expand=True, **pad)
 
         # File list
         file_frame = ttk.LabelFrame(middle, text="PDF Files")
-        file_frame.pack(side="left", fill="both", expand=False, padx=(0, 4))
-        file_frame.configure(width=220)
 
         self.file_listbox = tk.Listbox(file_frame, width=28, exportselection=False)
         file_scroll = ttk.Scrollbar(
@@ -116,9 +114,11 @@ class App:
         file_scroll.pack(side="right", fill="y")
         self.file_listbox.bind("<<ListboxSelect>>", self._on_file_select)
 
+        middle.add(file_frame, weight=0)
+
         # Preview
         preview_frame = ttk.LabelFrame(middle, text="Preview (Page 1)")
-        preview_frame.pack(side="left", fill="both", expand=True)
+        middle.add(preview_frame, weight=1)
 
         self.preview_container = ttk.Frame(preview_frame)
         self.preview_container.pack(fill="both", expand=True, padx=4, pady=4)
