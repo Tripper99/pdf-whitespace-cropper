@@ -1,5 +1,5 @@
 """
-PDF White Border Cropper – Tkinter GUI v0.4.1
+PDF White Border Cropper – Tkinter GUI v0.4.2
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from crop_pdf_whitespace import (
 DEFAULT_SUFFIX = "_CROPPED"
 QUEUE_POLL_MS = 100
 SLIDER_DEBOUNCE_MS = 300
+LOG_MAX_LINES = 500
 
 
 class App:
@@ -275,6 +276,9 @@ class App:
     def _log(self, msg: str) -> None:
         self.log_text.configure(state="normal")
         self.log_text.insert("end", msg + "\n")
+        line_count = int(self.log_text.index("end-1c").split(".")[0])
+        if line_count > LOG_MAX_LINES:
+            self.log_text.delete("1.0", f"{line_count - LOG_MAX_LINES}.0")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
