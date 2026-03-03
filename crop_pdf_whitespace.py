@@ -1,13 +1,17 @@
 """
-PDF White Border Cropper v0.3.0
+PDF White Border Cropper v0.4.0
 
 Detects and removes white borders from PDF pages by adjusting the CropBox.
 All OCR text layers, annotations, and other content are preserved.
 Uses per-page cropping for optimal results on each page.
 """
 
+from __future__ import annotations
+
 import pathlib
 import sys
+import threading
+from collections.abc import Callable
 
 import pymupdf
 from PIL import Image
@@ -17,11 +21,6 @@ RENDER_DPI = 150  # Resolution for content detection (higher = more accurate, sl
 WHITESPACE_THRESHOLD = 230  # Grayscale 0-255; pixels brighter than this = "white"
 PADDING_POINTS = 2.0  # Extra padding around detected content (in PDF points)
 MIN_CROP_RATIO = 0.98  # Skip if content area is > this fraction of page area
-
-TARGET_FOLDER = pathlib.Path(
-    "/Users/danjosefsson/Library/CloudStorage/Dropbox/Dokument/Programmering/"
-    "Python/App Ta bort tomrum i pdf-er/Test-pdfs"
-)
 
 
 def find_content_bbox_pixels(pil_image: Image.Image, threshold: int) -> tuple | None:
@@ -69,23 +68,87 @@ def get_content_rect(
     return content_rect
 
 
+def preview_page_crop(
+    pdf_path: pathlib.Path,
+    page_num: int = 0,
+    render_dpi: int = RENDER_DPI,
+    threshold: int = WHITESPACE_THRESHOLD,
+    padding: float = PADDING_POINTS,
+    preview_dpi: int = 72,
+) -> tuple[Image.Image, Image.Image, pymupdf.Rect | None]:
+    """Render page before/after crop for preview. Returns (before_img, after_img, crop_rect)."""
+    doc = pymupdf.open(str(pdf_path))
+    page = doc[page_num]
+    mediabox = page.mediabox
+
+    # Render "before" image
+    pix_before = page.get_pixmap(dpi=preview_dpi)
+    before_img = Image.frombytes("RGB", (pix_before.width, pix_before.height), pix_before.samples)
+
+    # Detect content
+    content_rect = get_content_rect(page, render_dpi, threshold)
+
+    if content_rect is None:
+        doc.close()
+        return before_img, before_img.copy(), None
+
+    # Compute crop rect
+    padded_rect = pymupdf.Rect(
+        content_rect.x0 - padding,
+        content_rect.y0 - padding,
+        content_rect.x1 + padding,
+        content_rect.y1 + padding,
+    )
+    clamped = padded_rect & mediabox
+
+    # Check if cropping is meaningful
+    area_ratio = clamped.get_area() / mediabox.get_area()
+    if area_ratio > MIN_CROP_RATIO:
+        doc.close()
+        return before_img, before_img.copy(), None
+
+    # Apply crop and render "after"
+    page.set_cropbox(clamped)
+    pix_after = page.get_pixmap(dpi=preview_dpi)
+    after_img = Image.frombytes("RGB", (pix_after.width, pix_after.height), pix_after.samples)
+
+    doc.close()
+    return before_img, after_img, clamped
+
+
+def _log(msg: str, callback: Callable[[str], None] | None) -> None:
+    """Send message to callback or fall back to print."""
+    if callback:
+        callback(msg)
+    else:
+        print(msg)
+
+
 def process_pdf(
     pdf_path: pathlib.Path,
     output_path: pathlib.Path,
     render_dpi: int = RENDER_DPI,
     threshold: int = WHITESPACE_THRESHOLD,
     padding: float = PADDING_POINTS,
+    log_callback: Callable[[str], None] | None = None,
+    abort_event: threading.Event | None = None,
 ) -> bool:
     """Process a single PDF with per-page cropping. Returns True if cropped."""
     doc = pymupdf.open(str(pdf_path))
 
     any_cropped = False
     for page_num, page in enumerate(doc):
+        # Check for abort
+        if abort_event and abort_event.is_set():
+            _log("  Aborted.", log_callback)
+            doc.close()
+            return False
+
         mediabox = page.mediabox
         content_rect = get_content_rect(page, render_dpi, threshold)
 
         if content_rect is None:
-            print(f"    Page {page_num + 1}: blank, skipping")
+            _log(f"    Page {page_num + 1}: blank, skipping", log_callback)
             continue
 
         # Add padding
@@ -102,35 +165,38 @@ def process_pdf(
         # Check if cropping is meaningful for this page
         area_ratio = clamped.get_area() / mediabox.get_area()
         if area_ratio > MIN_CROP_RATIO:
-            print(
+            _log(
                 f"    Page {page_num + 1}: minimal whitespace ({area_ratio:.1%}), "
-                f"skipping"
+                f"skipping",
+                log_callback,
             )
             continue
 
         page.set_cropbox(clamped)
         crop_pct = (1.0 - area_ratio) * 100
-        print(
-            f"    Page {page_num + 1}: mediabox={mediabox}, "
-            f"content={content_rect}, cropped ~{crop_pct:.0f}%"
+        _log(
+            f"    Page {page_num + 1}: cropped ~{crop_pct:.0f}%",
+            log_callback,
         )
         any_cropped = True
 
     if not any_cropped:
-        print(f"  Skipping (no pages needed cropping): {pdf_path.name}")
+        _log(f"  Skipping (no pages needed cropping): {pdf_path.name}", log_callback)
         doc.close()
         return False
 
     doc.save(str(output_path))
     doc.close()
-    print(f"  -> Saved: {output_path.name}")
+    _log(f"  -> Saved: {output_path.name}", log_callback)
     return True
 
 
 def main():
-    folder = TARGET_FOLDER
-    if len(sys.argv) > 1:
-        folder = pathlib.Path(sys.argv[1])
+    if len(sys.argv) < 2:
+        print("Usage: python crop_pdf_whitespace.py <folder>")
+        sys.exit(1)
+
+    folder = pathlib.Path(sys.argv[1])
 
     if not folder.is_dir():
         print(f"Error: folder not found: {folder}")
