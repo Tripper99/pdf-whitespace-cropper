@@ -1,8 +1,9 @@
 """
-PDF White Border Cropper v0.2.0
+PDF White Border Cropper v0.3.0
 
 Detects and removes white borders from PDF pages by adjusting the CropBox.
 All OCR text layers, annotations, and other content are preserved.
+Uses per-page cropping for optimal results on each page.
 """
 
 import pathlib
@@ -68,14 +69,6 @@ def get_content_rect(
     return content_rect
 
 
-def union_rects(rects: list[pymupdf.Rect]) -> pymupdf.Rect:
-    """Return the smallest Rect containing all given Rects."""
-    result = rects[0]
-    for r in rects[1:]:
-        result = result | r
-    return result
-
-
 def process_pdf(
     pdf_path: pathlib.Path,
     output_path: pathlib.Path,
@@ -83,51 +76,54 @@ def process_pdf(
     threshold: int = WHITESPACE_THRESHOLD,
     padding: float = PADDING_POINTS,
 ) -> bool:
-    """Process a single PDF. Returns True if cropped, False if skipped."""
+    """Process a single PDF with per-page cropping. Returns True if cropped."""
     doc = pymupdf.open(str(pdf_path))
 
-    # Phase 1: Analyze all pages
-    content_rects = []
-    for page in doc:
-        rect = get_content_rect(page, render_dpi, threshold)
-        if rect is not None:
-            content_rects.append(rect)
+    any_cropped = False
+    for page_num, page in enumerate(doc):
+        mediabox = page.mediabox
+        content_rect = get_content_rect(page, render_dpi, threshold)
 
-    if not content_rects:
-        print(f"  Skipping (all pages appear blank): {pdf_path.name}")
-        doc.close()
-        return False
+        if content_rect is None:
+            print(f"    Page {page_num + 1}: blank, skipping")
+            continue
 
-    # Phase 2: Compute unified crop rect (union of all pages)
-    unified_rect = union_rects(content_rects)
+        # Add padding
+        padded_rect = pymupdf.Rect(
+            content_rect.x0 - padding,
+            content_rect.y0 - padding,
+            content_rect.x1 + padding,
+            content_rect.y1 + padding,
+        )
 
-    # Add padding
-    padded_rect = pymupdf.Rect(
-        unified_rect.x0 - padding,
-        unified_rect.y0 - padding,
-        unified_rect.x1 + padding,
-        unified_rect.y1 + padding,
-    )
+        # Clamp to mediabox
+        clamped = padded_rect & mediabox
 
-    # Check if cropping is meaningful
-    first_page = doc[0]
-    mediabox = first_page.mediabox
-    area_ratio = padded_rect.get_area() / mediabox.get_area()
-    if area_ratio > MIN_CROP_RATIO:
-        print(f"  Skipping (minimal whitespace, {area_ratio:.1%}): {pdf_path.name}")
-        doc.close()
-        return False
+        # Check if cropping is meaningful for this page
+        area_ratio = clamped.get_area() / mediabox.get_area()
+        if area_ratio > MIN_CROP_RATIO:
+            print(
+                f"    Page {page_num + 1}: minimal whitespace ({area_ratio:.1%}), "
+                f"skipping"
+            )
+            continue
 
-    # Phase 3: Apply cropbox to all pages
-    for page in doc:
-        clamped = padded_rect & page.mediabox  # Clamp to mediabox
         page.set_cropbox(clamped)
+        crop_pct = (1.0 - area_ratio) * 100
+        print(
+            f"    Page {page_num + 1}: mediabox={mediabox}, "
+            f"content={content_rect}, cropped ~{crop_pct:.0f}%"
+        )
+        any_cropped = True
+
+    if not any_cropped:
+        print(f"  Skipping (no pages needed cropping): {pdf_path.name}")
+        doc.close()
+        return False
 
     doc.save(str(output_path))
     doc.close()
-
-    crop_pct = (1.0 - area_ratio) * 100
-    print(f"  Saved: {output_path.name} (removed ~{crop_pct:.0f}% whitespace)")
+    print(f"  -> Saved: {output_path.name}")
     return True
 
 
